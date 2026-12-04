@@ -8,6 +8,7 @@ use Keloola\Quota\Exceptions\ServiceQuotaContextException;
 use Keloola\Quota\Exceptions\ServiceQuotaException;
 use Keloola\Quota\Responses\ServiceQuotaGrant;
 use Keloola\Quota\Responses\ServiceQuotaReservation;
+use Keloola\Quota\Responses\ServiceQuotaResource;
 use Keloola\Quota\Responses\ServiceQuotaSummary;
 use Keloola\Quota\Support\ServiceQuotaContext;
 
@@ -54,12 +55,95 @@ class ServiceQuotaClient
         return new ServiceQuotaReservation($this->read($context, 'reservations', $reference), $context, $reference);
     }
 
+    public function reserve(ServiceQuotaContext $context, mixed $metricCode, mixed $amount, mixed $reservationReference, mixed $requestReference): ServiceQuotaReservation
+    {
+        $this->metric($metricCode);
+        $this->quantity($amount);
+        $this->reference($reservationReference, 'reservation_reference');
+        $this->reference($requestReference, 'request_reference');
+        $response = $this->request($context, 'PUT', 'reservations', $reservationReference, [
+            'metric_code' => $metricCode, 'amount' => $amount, 'request_reference' => $requestReference,
+        ]);
 
+        return $this->writtenReservation($response, $context, $reservationReference, [
+            'metric_code' => $metricCode, 'amount' => $amount, 'request_reference' => $requestReference,
+        ]);
+    }
 
+    public function commit(ServiceQuotaContext $context, mixed $reservationReference, mixed $resultReference, mixed $completionReference, mixed $actualAmount, mixed $evidenceReference = null): ServiceQuotaReservation
+    {
+        $this->reference($completionReference, 'completion_reference');
+        $this->quantity($actualAmount);
 
+        return $this->result($context, $reservationReference, $resultReference, 'committed', $completionReference, $actualAmount, $evidenceReference);
+    }
 
+    public function release(ServiceQuotaContext $context, mixed $reservationReference, mixed $resultReference, mixed $evidenceReference = null): ServiceQuotaReservation
+    {
+        return $this->result($context, $reservationReference, $resultReference, 'released', null, null, $evidenceReference);
+    }
 
+    public function uncertain(ServiceQuotaContext $context, mixed $reservationReference, mixed $resultReference): ServiceQuotaReservation
+    {
+        return $this->result($context, $reservationReference, $resultReference, 'uncertain', null, null, null);
+    }
 
+    public function deleteResource(ServiceQuotaContext $context, mixed $resourceReference, mixed $evidenceReference): ServiceQuotaResource
+    {
+        $this->reference($resourceReference, 'resource_reference');
+        $this->reference($evidenceReference, 'evidence_reference');
+        $response = $this->request($context, 'DELETE', 'resources', $resourceReference, ['evidence_reference' => $evidenceReference]);
+        try {
+            if ($response['status'] !== 200) {
+                throw new ServiceQuotaException('invalid_response');
+            }
+
+            return new ServiceQuotaResource($response['data'], $context, $resourceReference);
+        } catch (ServiceQuotaException) {
+            throw new ServiceQuotaException('invalid_response', null, false, true);
+        }
+    }
+
+    private function result(ServiceQuotaContext $context, mixed $reservationReference, mixed $resultReference, string $outcome, ?string $completionReference, ?int $actualAmount, mixed $evidenceReference): ServiceQuotaReservation
+    {
+        $this->reference($reservationReference, 'reservation_reference');
+        $this->reference($resultReference, 'result_reference');
+        $body = ['reservation_reference' => $reservationReference, 'outcome' => $outcome,
+            'completion_reference' => $completionReference, 'actual_amount' => $actualAmount];
+        if ($evidenceReference !== null) {
+            $this->reference($evidenceReference, 'evidence_reference');
+            $body['evidence_reference'] = $evidenceReference;
+        }
+        $response = $this->request($context, 'PUT', 'reservation-results', $resultReference, $body);
+        // A replayed uncertain event can now return a terminal reservation resolved by a later event.
+        if ($outcome === 'uncertain' && (! in_array($response['data']['state'] ?? null, ['uncertain', 'committed', 'released'], true)
+            || ($response['status'] === 201 && $response['data']['state'] !== 'uncertain'))) {
+            throw new ServiceQuotaException('invalid_response', null, false, true);
+        }
+        $expected = $outcome === 'uncertain' ? [] : ['state' => $outcome, 'completion_reference' => $completionReference];
+
+        return $this->writtenReservation($response, $context, $reservationReference, $expected);
+    }
+
+    private function writtenReservation(array $response, ServiceQuotaContext $context, string $reference, array $expected): ServiceQuotaReservation
+    {
+        try {
+            if (! in_array($response['status'], [200, 201], true)) {
+                throw new ServiceQuotaException('invalid_response');
+            }
+            $reservation = new ServiceQuotaReservation($response['data'], $context, $reference, $response['status'] === 201);
+            foreach ($expected as $key => $value) {
+                if (! array_key_exists($key, $response['data']) || $response['data'][$key] !== $value) {
+                    throw new ServiceQuotaException('invalid_response');
+                }
+            }
+
+            return $reservation;
+        } catch (ServiceQuotaException) {
+            // A bad acknowledgement does not prove the write failed at SSO.
+            throw new ServiceQuotaException('invalid_response', null, false, true);
+        }
+    }
 
     private function read(ServiceQuotaContext $context, string $resource, string $reference): array
     {
@@ -110,4 +194,10 @@ class ServiceQuotaClient
         }
     }
 
+    private function quantity(mixed $amount): void
+    {
+        if (! is_int($amount) || $amount < 1 || $amount > 9007199254740991) {
+            throw new ServiceQuotaContextException('amount');
+        }
+    }
 }

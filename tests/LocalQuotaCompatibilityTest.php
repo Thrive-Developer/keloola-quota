@@ -7,12 +7,15 @@ use Illuminate\Config\Repository;
 use Illuminate\Container\Container;
 use Illuminate\Database\Capsule\Manager as Capsule;
 use Illuminate\Events\Dispatcher;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\Facade;
 use Keloola\Quota\Exceptions\QuotaExceededException;
 use Keloola\Quota\Models\AppPlanQuota;
 use Keloola\Quota\Models\QuotaMetric;
 use Keloola\Quota\Models\QuotaUsage;
 use Keloola\Quota\Services\QuotaManager;
+use Keloola\Quota\Services\ServiceQuotaClient;
+use Keloola\Quota\Services\ServiceQuotaScope;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
 
@@ -90,4 +93,28 @@ class LocalQuotaCompatibilityTest extends TestCase
         $this->assertSame(3, $local->report()['users']['used']);
     }
 
+    public function test_shared_reserve_and_commit_never_create_a_second_local_usage_balance(): void
+    {
+        $local = (new QuotaManager)->app(2)->for('11111111-1111-4111-8111-111111111111')->plan(5);
+        $local->increment('invoices', 3);
+        $tables = ['quota_metrics', 'app_plan_quotas', 'quota_usages', 'quota_usage_logs'];
+        $before = [];
+        foreach ($tables as $table) {
+            $before[$table] = $this->database->table($table)->get()->toJson();
+        }
+        $http = new Factory;
+        $http->preventStrayRequests();
+        $data = json_decode(file_get_contents(__DIR__.'/Fixtures/quota-reservation.json'), true, 512, JSON_THROW_ON_ERROR);
+        $http->fakeSequence()->push(['status' => 'ok', 'data' => $data], 201)
+            ->push(['status' => 'ok', 'data' => array_replace($data, ['state' => 'committed', 'completion_reference' => 'reply:stored-1'])], 201);
+        $scope = (new ServiceQuotaScope('ai-chat', new ServiceQuotaClient($http, 'https://sso.example.test')))
+            ->app(2)->for($data['organization_id'])->withToken('fixture.alice.token');
+        $this->assertTrue($scope->reserve('chat', 1, 'upload:fixture-1', 'request:fixture-1')->wasCreated());
+        $this->assertSame('committed', $scope->commit('upload:fixture-1', 'result:1', 'reply:stored-1', 1)->state());
+        foreach ($tables as $table) {
+            $this->assertSame($before[$table], $this->database->table($table)->get()->toJson(), $table.' was changed');
+        }
+        $this->assertSame(3, $local->used('invoices'));
+        $http->assertSentCount(2);
+    }
 }

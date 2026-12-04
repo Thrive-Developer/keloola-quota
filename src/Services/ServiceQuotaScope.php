@@ -6,6 +6,7 @@ use JsonSerializable;
 use Keloola\Quota\Exceptions\ServiceQuotaContextException;
 use Keloola\Quota\Responses\ServiceQuotaGrant;
 use Keloola\Quota\Responses\ServiceQuotaReservation;
+use Keloola\Quota\Responses\ServiceQuotaResource;
 use Keloola\Quota\Responses\ServiceQuotaSummary;
 use Keloola\Quota\Support\ServiceQuotaContext;
 use LogicException;
@@ -77,10 +78,40 @@ final class ServiceQuotaScope implements JsonSerializable
         return $this->client()->reservation($context, $reference);
     }
 
+    public function reserve(mixed $metricCode, mixed $amount, mixed $reservationReference, mixed $requestReference): ServiceQuotaReservation
+    {
+        $context = $this->context();
 
+        return $this->client()->reserve($context, $metricCode, $amount, $reservationReference, $requestReference);
+    }
 
+    public function commit(mixed $reservationReference, mixed $resultReference, mixed $completionReference, mixed $actualAmount, mixed $evidenceReference = null): ServiceQuotaReservation
+    {
+        $context = $this->context();
 
+        return $this->client()->commit($context, $reservationReference, $resultReference, $completionReference, $actualAmount, $evidenceReference);
+    }
 
+    public function release(mixed $reservationReference, mixed $resultReference, mixed $evidenceReference = null): ServiceQuotaReservation
+    {
+        $context = $this->context();
+
+        return $this->client()->release($context, $reservationReference, $resultReference, $evidenceReference);
+    }
+
+    public function uncertain(mixed $reservationReference, mixed $resultReference): ServiceQuotaReservation
+    {
+        $context = $this->context();
+
+        return $this->client()->uncertain($context, $reservationReference, $resultReference);
+    }
+
+    public function deleteResource(mixed $resourceReference, mixed $evidenceReference): ServiceQuotaResource
+    {
+        $context = $this->context();
+
+        return $this->client()->deleteResource($context, $resourceReference, $evidenceReference);
+    }
 
     private function client(): ServiceQuotaClient
     {

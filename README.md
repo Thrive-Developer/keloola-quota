@@ -355,3 +355,60 @@ KELOOLA_QUOTA_SSO_CONNECT_TIMEOUT=5
 ```
 
 Config yang sudah pernah dipublish dapat menambahkan `sso.timeout` dan `sso.connect_timeout`; jika belum ada, client memakai default 15/5 detik. Timeout total harus lebih dari 0 sampai 120 detik; connect timeout lebih dari 0 sampai 30 detik dan tidak melebihi total. Error 401/403/404 diteruskan sebagai klasifikasi HTTP; 429/5xx dan gangguan koneksi ditandai retryable. Respons tidak lengkap/tidak sesuai konteks ditolak sebagai `invalid_response`, tanpa menyimpan body/request sensitif pada exception.
+
+### Reservasi dan hasil pemakaian bersama (SQ-PKG-03)
+
+Gunakan scope service yang sama. Semua referensi harus berasal dari operasi bisnis yang stabil dan disimpan aplikasi; jangan membuat UUID baru pada setiap retry.
+
+```php
+// Sebelum provider/upload. Jumlah dalam satuan dasar metric SSO.
+$held = $service->reserve(
+    metricCode: 'ai_chat',
+    amount: 1,
+    reservationReference: $reservationReference,
+    requestReference: $businessRequestReference,
+);
+```
+
+`wasCreated() === true` pada hasil **reserve** berarti SSO baru membuat hold (HTTP 201). HTTP 200 berarti replay, termasuk reservasi yang sudah committed/released/uncertain. Aplikasi hanya boleh memulai pekerjaan baru setelah hold baru berstatus `held`; replay dipulihkan memakai status bisnis yang tersimpan, bukan memanggil provider/upload kembali secara buta. Status `held` pada respons replay saja tidak membuktikan pekerjaan belum berjalan. Read `reservation()` mengembalikan `wasCreated() === null`.
+
+Sesudah satu balasan final provider berhasil disimpan ke database aplikasi:
+
+```php
+$committed = $service->commit(
+    reservationReference: $reservationReference,
+    resultReference: $commitResultReference,
+    completionReference: $storedReplyReference,
+    actualAmount: 1,
+);
+```
+
+Satu balasan final dihitung satu kali. Stream chunks dan tool/MCP calls tidak melakukan commit terpisah. Untuk hasil commit/release/uncertain, `wasCreated()` menunjukkan apakah **event hasil** baru, bukan izin memulai pekerjaan bisnis. SSO menetapkan jumlah tetap/bervariasi sesuai metric; package tidak mengasumsikan semua service berjumlah satu.
+
+```php
+// Hanya setelah ada bukti bahwa operasi tidak menghasilkan balasan/file tersimpan.
+$released = $service->release($reservationReference, $releaseResultReference);
+
+// Jika hasil bisnis belum dapat dipastikan: tahan, jangan release karena timeout semata.
+$uncertain = $service->uncertain($reservationReference, $uncertainResultReference);
+
+// Finalisasi hold uncertain/lease lewat batas memerlukan permission reconcile dan bukti terverifikasi.
+$resolved = $service->commit($reservationReference, $resolveResultReference, $storedReplyReference, 1, $evidenceReference);
+```
+
+Reserve mengirim PUT `/reservations/{reservationReference}`. Commit/release/uncertain mengirim PUT `/reservation-results/{resultReference}`; release/uncertain mengirim `completion_reference` dan `actual_amount` bernilai null sesuai kontrak. `evidenceReference` opsional pada commit/release dan dikirim hanya jika diisi. Setiap PUT membawa `organization_id` + `app_id` pada JSON, beserta Bearer scope saat ini. Referensi event uncertain, commit, dan release berbeda karena payload outcome berbeda; replay **event yang sama** harus mempertahankan payload termasuk bukti.
+
+Timeout/gangguan koneksi, 5xx, redirect atau acknowledgement rusak pada operasi tulis dapat berarti perubahan sudah tersimpan. `ServiceQuotaException::outcomeUnknown()` menandai ketidakpastian ini. Jangan mengganti referensi, me-release hold atau menjalankan provider lagi karena error tersebut. Baca reservasi, cocokkan dengan bukti bisnis, lalu replay operasi yang sama dengan payload yang sama. `isRetryable()` hanya klasifikasi kegagalan transport/HTTP, bukan jaminan operasi bisnis belum berjalan. Tidak ada retry, release, renew lease, atau pemanggilan provider otomatis.
+
+Untuk snapshot storage dengan satuan dasar `byte`:
+
+```php
+$held = $fileService->reserve('storage_space', $maximumBytes, $uploadReservationReference, $uploadRequestReference);
+// Aplikasi melakukan upload setelah hold baru; verifikasi ukuran objek yang benar-benar tersimpan.
+$stored = $fileService->commit($uploadReservationReference, $uploadResultReference, $storedFileReference, $actualBytes);
+
+// Setelah objek benar-benar terhapus dan bukti penghapusan tersedia:
+$deleted = $fileService->deleteResource($storedFileReference, $deletionEvidenceReference);
+```
+
+Jumlah harus integer positif dalam satuan dasar metric dan tidak dikonversi package. Commit aktual tidak boleh melebihi reservasi; SSO memeriksa kapasitas/permission saat finalisasi. `deleteResource()` melaporkan lifecycle ke SSO melalui DELETE `/resources/{reference}` dengan query app/organisasi/bukti; metode ini tidak menghapus objek MinIO. Hasil bertipe `ServiceQuotaResource` mempertahankan tombstone, sehingga laporan penghapusan berulang tidak membebaskan kapasitas dua kali. Webhook File memperbarui inventaris tanpa commit pemakaian lagi.
