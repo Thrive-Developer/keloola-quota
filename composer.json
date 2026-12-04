@@ -3,7 +3,14 @@
     "description": "Billing quota management for Keloola apps. Supports snapshot (fixed) and counter (monthly-reset) quota metrics integrated with the pricing & subscription model.",
     "type": "library",
     "license": "MIT",
-    "keywords": ["laravel", "quota", "billing", "subscription", "saas", "limits"],
+    "keywords": [
+        "laravel",
+        "quota",
+        "billing",
+        "subscription",
+        "saas",
+        "limits"
+    ],
     "authors": [
         {
             "name": "Roni Jakarianto",
@@ -13,9 +20,10 @@
     ],
     "require": {
         "php": "^8.0|^8.2|^8.4",
-        "illuminate/support": "^10.0|^11.0|^12|^13",
+        "illuminate/console": "^10.0|^11.0|^12|^13",
         "illuminate/database": "^10.0|^11.0|^12|^13",
-        "illuminate/console": "^10.0|^11.0|^12|^13"
+        "illuminate/http": "^10.0|^11.0|^12|^13",
+        "illuminate/support": "^10.0|^11.0|^12|^13"
     },
     "require-dev": {
         "orchestra/testbench": "^9.0|^10",
@@ -46,5 +54,8 @@
         "sort-packages": true
     },
     "minimum-stability": "dev",
-    "prefer-stable": true
+    "prefer-stable": true,
+    "scripts": {
+        "test": "phpunit -c phpunit.xml"
+    }
 }

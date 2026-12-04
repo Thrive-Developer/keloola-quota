@@ -1,0 +1,80 @@
+<?php
+
+namespace Keloola\Quota\Services;
+
+use JsonSerializable;
+use Keloola\Quota\Exceptions\ServiceQuotaContextException;
+use Keloola\Quota\Support\ServiceQuotaContext;
+use LogicException;
+
+/** Each service() call and each fluent selector returns a separate scope. */
+final class ServiceQuotaScope implements JsonSerializable
+{
+    private mixed $appId = null;
+
+    private mixed $organizationId = null;
+
+    private mixed $token = null;
+
+    public function __construct(private string $serviceCode)
+    {
+        if (! preg_match('/^[a-z][a-z0-9_-]{1,63}$/D', $serviceCode)) {
+            throw new ServiceQuotaContextException('service_code');
+        }
+    }
+
+    public function app(mixed $appId): self
+    {
+        $scope = clone $this;
+        $scope->appId = $appId;
+
+        return $scope;
+    }
+
+    public function for(mixed $organizationId): self
+    {
+        $scope = clone $this;
+        $scope->organizationId = $organizationId;
+
+        return $scope;
+    }
+
+    public function withToken(mixed $token): self
+    {
+        $scope = clone $this;
+        $scope->token = $token;
+
+        return $scope;
+    }
+
+    public function context(): ServiceQuotaContext
+    {
+        return new ServiceQuotaContext($this->serviceCode, $this->organizationId, $this->appId, $this->token);
+    }
+
+
+
+
+
+
+
+
+
+
+
+    public function jsonSerialize(): array
+    {
+        // Resolve first: partial or invalid values must never be passed along as usable context.
+        return $this->context()->jsonSerialize();
+    }
+
+    public function __debugInfo(): array
+    {
+        return ['service_code' => $this->serviceCode, 'context' => '[explicit service scope]', 'bearer_token' => '[redacted]'];
+    }
+
+    public function __serialize(): array
+    {
+        throw new LogicException('Do not serialize a shared quota credential. Store context identifiers and resolve a Bearer token when reporting.');
+    }
+}

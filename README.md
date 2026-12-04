@@ -274,3 +274,41 @@ $metricCode = config('keloola-quota.storage.metric_code');
 
 $response = app(QuotaCheckService::class)->checkQuota($apiUrl, $metricCode, $jwtToken);
 ```
+
+
+## Konteks kuota service bersama (SQ-PKG-01)
+
+Kuota aplikasi existing tetap memakai manager dan tabel lokal. Jalur service merupakan opt-in terpisah: `service()` selalu membuat scope baru dan tidak mewarisi `app()`, `for()` atau `plan()` dari manager lokal.
+
+```php
+use Keloola\Quota\Facades\Quota;
+
+$context = Quota::service('keloola-file')
+    ->app($authorizedOriginAppId)
+    ->for($ssoOrganizationId)
+    ->withToken($request->bearerToken())
+    ->context();
+
+$context->serviceCode(); // keloola-file
+$context->parameters(); // organization_id (UUID SSO), app_id (integer)
+```
+
+Setiap selector mengembalikan scope baru. Simpan hasil chain jika hendak digunakan ulang. `app_id` ditentukan backend setelah pemeriksaan akses, dan organisasi harus UUID SSO; jangan memakai slug atau UUID lokal Keloola File. Kode metric dikirim eksplisit pada operasi client berikutnya, tanpa memilih metric pertama.
+
+Konteks tidak lengkap/tidak valid melempar `ServiceQuotaContextException`; nilainya tidak berubah menjadi unlimited, saldo nol atau konteks lokal. Pembuatan konteks tidak membaca/mengubah tabel kuota lokal, tidak memanggil provider/upload, dan tidak menambahkan credential backend baru. Autentikasi Bearer dan otorisasi terkini tetap diverifikasi SSO ketika client mengirim request; konteks sendiri bukan izin memakai kuota.
+
+`json_encode($context)` hanya berisi identitas, tanpa Bearer. Debug output menyamarkan token dan serialisasi PHP ditolak agar token tidak terbawa ke queue secara tidak sengaja. Simpan identifier/bukti hasil pada outbox, lalu resolve Bearer saat pelaporan. Jangan menyimpan Bearer pada metadata MinIO.
+
+Middleware opsional `keloola.quota.service.context:keloola-file` tersedia untuk route yang telah melewati autentikasi dan pemetaan organisasi/aplikasi pada backend host. Mapper host harus mengisi request attributes berikut sebelum middleware ini:
+
+```php
+use Keloola\Quota\Http\Middleware\SetServiceQuotaContext;
+
+$request->attributes->set(SetServiceQuotaContext::APP_ATTRIBUTE, $authorizedOriginAppId);
+$request->attributes->set(SetServiceQuotaContext::ORGANIZATION_ATTRIBUTE, $ssoOrganizationId);
+
+// Setelah middleware keloola.quota.service.context:keloola-file berjalan:
+$context = $request->attributes->get(SetServiceQuotaContext::CONTEXT_ATTRIBUTE);
+```
+
+Middleware hanya memakai Bearer dari header dan attributes backend; body/query/cookie tidak menjadi fallback. Konteks lama dihapus sebelum memetakan request baru. Ini tidak mengganti autentikasi host atau reservasi SSO. Middleware kuota lokal existing tetap kompatibel dan tidak diubah.

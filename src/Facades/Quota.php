@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\Facade;
 
 /**
  * @method static \Keloola\Quota\Services\QuotaManager app(string|int $appId)
+ * @method static \Keloola\Quota\Services\ServiceQuotaScope service(string $serviceCode)
  * @method static \Keloola\Quota\Services\QuotaManager for(string|int $organizationId)
  * @method static \Keloola\Quota\Services\QuotaManager plan(string|int $appPlanId)
  * @method static ?int limit(string $code)

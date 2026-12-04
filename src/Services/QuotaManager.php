@@ -16,6 +16,12 @@ class QuotaManager
     protected ?string $organizationId = null;
     protected ?string $appPlanId = null;
 
+    /** Shared quota never inherits the mutable legacy app/organization/plan context. */
+    public function service(string $serviceCode): ServiceQuotaScope
+    {
+        return new ServiceQuotaScope($serviceCode);
+    }
+
     /**
      * Scope the manager to an app.
      */
