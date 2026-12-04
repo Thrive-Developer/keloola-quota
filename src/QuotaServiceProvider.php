@@ -26,6 +26,20 @@ class QuotaServiceProvider extends ServiceProvider
             (float) config('keloola-quota.sso.connect_timeout', 5),
         ));
 
+        $this->app->bindIf(\Keloola\Quota\Contracts\ServiceQuotaEvidenceVerifier::class, \Keloola\Quota\Support\UnconfiguredQuotaEvidenceVerifier::class);
+        $this->app->bindIf(\Keloola\Quota\Contracts\ServiceQuotaTokenResolver::class, \Keloola\Quota\Support\UnconfiguredQuotaTokenResolver::class);
+        $this->app->bind(\Keloola\Quota\Services\ServiceQuotaOutbox::class, function ($app) {
+            if (! config('keloola-quota.outbox.enabled', false)) {
+                throw new \Keloola\Quota\Exceptions\ServiceQuotaOutboxException('outbox_disabled');
+            }
+
+            return new \Keloola\Quota\Services\ServiceQuotaOutbox(
+                $app->make('db')->connection(config('keloola-quota.outbox.connection')),
+                $app->make(\Keloola\Quota\Contracts\ServiceQuotaEvidenceVerifier::class),
+                config('keloola-quota.outbox.table', 'service_quota_outbox'),
+            );
+        });
+
         $this->app->singleton(QuotaProvisioner::class, fn () => new QuotaProvisioner());
         $this->app->singleton(\Keloola\Quota\Services\QuotaCheckService::class, fn () => new \Keloola\Quota\Services\QuotaCheckService());
         $this->app->singleton(\Keloola\Quota\Services\StorageQuotaService::class, fn () => new \Keloola\Quota\Services\StorageQuotaService());
@@ -49,6 +63,10 @@ class QuotaServiceProvider extends ServiceProvider
             __DIR__ . '/../database/migrations' => database_path('migrations'),
         ], 'keloola-quota-migrations');
 
+        $this->publishes([
+            __DIR__ . '/../database/service-quota-migrations' => database_path('migrations'),
+        ], 'keloola-quota-outbox-migrations');
+
         // Publish seeders
         $this->publishes([
             __DIR__ . '/../database/seeders' => database_path('seeders'),
@@ -56,6 +74,9 @@ class QuotaServiceProvider extends ServiceProvider
 
         // Load migrations directly (so a host can run them without publishing)
         $this->loadMigrationsFrom(__DIR__ . '/../database/migrations');
+        if (config('keloola-quota.outbox.enabled', false)) {
+            $this->loadMigrationsFrom(__DIR__ . '/../database/service-quota-migrations');
+        }
 
         // Register the SSO signature middleware alias.
         $router = $this->app->make(Router::class);
@@ -73,6 +94,7 @@ class QuotaServiceProvider extends ServiceProvider
             $this->commands([
                 ResetCounterQuotasCommand::class,
                 ListMetricsCommand::class,
+                \Keloola\Quota\Console\DeliverServiceQuotaReportsCommand::class,
             ]);
         }
     }

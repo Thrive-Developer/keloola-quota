@@ -146,6 +146,14 @@ return [
         'connect_timeout'    => (float) env('KELOOLA_QUOTA_SSO_CONNECT_TIMEOUT', 5),
     ],
 
+    // Opt in only on consumer databases that persist business evidence and shared-quota reports together.
+    'outbox' => [
+        'enabled' => (bool) env('KELOOLA_QUOTA_OUTBOX_ENABLED', false),
+        'connection' => env('KELOOLA_QUOTA_OUTBOX_CONNECTION'),
+        'table' => 'service_quota_outbox',
+    ],
+
+
     /*
     |--------------------------------------------------------------------------
     | Storage Quota

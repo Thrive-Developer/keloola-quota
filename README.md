@@ -412,3 +412,67 @@ $deleted = $fileService->deleteResource($storedFileReference, $deletionEvidenceR
 ```
 
 Jumlah harus integer positif dalam satuan dasar metric dan tidak dikonversi package. Commit aktual tidak boleh melebihi reservasi; SSO memeriksa kapasitas/permission saat finalisasi. `deleteResource()` melaporkan lifecycle ke SSO melalui DELETE `/resources/{reference}` dengan query app/organisasi/bukti; metode ini tidak menghapus objek MinIO. Hasil bertipe `ServiceQuotaResource` mempertahankan tombstone, sehingga laporan penghapusan berulang tidak membebaskan kapasitas dua kali. Webhook File memperbarui inventaris tanpa commit pemakaian lagi.
+
+### Outbox pelaporan dan recovery (SQ-PKG-04)
+
+Outbox bersifat opt-in. Satu tabel `service_quota_outbox` menyimpan niat pelaporan, referensi bukti dan status pengiriman pada database aplikasi. Saldo kuota tetap berada di SSO. Migration outbox terpisah dari migration kuota lokal dan hanya otomatis dimuat ketika diaktifkan:
+
+```env
+KELOOLA_QUOTA_OUTBOX_ENABLED=true
+# Jika memakai named connection, samakan dengan koneksi penyimpanan balasan/file:
+KELOOLA_QUOTA_OUTBOX_CONNECTION=pgsql
+```
+
+Jalankan migration pada database konsumen yang sesuai setelah konfigurasi. Tag publish opsional adalah `keloola-quota-outbox-migrations`; config lama yang sudah dipublish perlu menambahkan bagian `outbox` dari config package. Default `enabled=false` mempertahankan jalur lokal existing.
+
+Backend host harus menyediakan dua adapter dan mendaftarkannya pada service container:
+
+```php
+$this->app->bind(\Keloola\Quota\Contracts\ServiceQuotaEvidenceVerifier::class, AppQuotaEvidenceVerifier::class);
+$this->app->bind(\Keloola\Quota\Contracts\ServiceQuotaTokenResolver::class, AppQuotaTokenResolver::class);
+```
+
+`ServiceQuotaEvidenceVerifier::verify($report, $connection)` memeriksa bukti bisnis lokal: app/organisasi/actor, metric, balasan final atau ukuran/file aktual, serta kepastian kegagalan/penghapusan sesuai operasi. Pemeriksaan dilakukan di transaksi pembuatan report dan sebelum setiap pengiriman. Verifier bawaan mengembalikan false sampai adapter host tersedia.
+
+`ServiceQuotaTokenResolver::resolve($report)` mengambil Bearer yang masih berlaku melalui integrasi auth host berdasarkan actor dan konteks report. Resolver tidak menerima token dari job/outbox. Resolver bawaan mengembalikan null; token tidak tersedia, invalid atau ditolak SSO menahan laporan untuk perbaikan akses, tanpa credential backend baru atau fallback ke saldo lokal.
+
+```php
+use Illuminate\Database\ConnectionInterface;
+use Keloola\Quota\Services\ServiceQuotaOutbox;
+use Keloola\Quota\Support\ServiceQuotaReport;
+
+// Provider sudah menghasilkan balasan; buat report dengan referensi yang stabil.
+$report = new ServiceQuotaReport(
+    serviceCode: 'ai-chat', organizationId: $ssoOrganizationId, appId: $authorizedAppId,
+    actorReference: $actorReference, metricCode: 'ai_chat', operation: 'committed',
+    reference: $resultReference, reservationReference: $reservationReference,
+    completionReference: $storedReplyReference, actualAmount: 1, evidenceReference: $evidenceReference,
+);
+
+$outbox = app(ServiceQuotaOutbox::class);
+$reportId = $outbox->record($report, function (ConnectionInterface $connection) use ($replyValues, $evidenceValues) {
+    // Contoh tabel host. Keduanya memakai connection yang sama dengan outbox.
+    $connection->table('ai_replies')->insert($replyValues);
+    $connection->table('quota_business_evidence')->insert($evidenceValues);
+});
+```
+
+Callback hanya menyimpan hasil/bukti database; jangan memanggil provider/upload di dalamnya. Record, balasan dan bukti rollback bersama jika salah satu gagal. Replay report yang identik mengembalikan ID semula tanpa menjalankan callback lagi; payload/dependency berbeda pada referensi sama ditolak. `actorReference` dan `evidenceReference` adalah identifier lokal yang stabil, bukan token atau isi balasan.
+
+Setelah transaksi terluar selesai, kirim segera melalui `app(ServiceQuotaOutboxWorker::class)->deliver($reportId)` atau dispatch `new DeliverServiceQuotaReport($reportId)` melalui bus host sesudah commit. Import class dari `Keloola\Quota\Services` / `Keloola\Quota\Jobs`. Job hanya membawa UUID outbox. Pengiriman di dalam transaksi ditolak.
+
+Jadwalkan recovery durabel agar laporan tetap ditemukan jika dispatch/job hilang atau worker mati:
+
+```php
+Schedule::command('keloola-quota:deliver-reports --limit=100')->everyMinute();
+```
+
+Worker mengirim event/result yang sama, tanpa reserve atau provider baru. State `pending` menunggu pengiriman/backoff; `processing` memiliki claim 5 menit; `delivered` sudah diakui SSO; `blocked` memerlukan perbaikan bukti/auth/konflik. Retry memakai backoff 30 detik sampai 1 jam. Claim kadaluwarsa dapat diambil worker berikutnya; token claim mencegah acknowledgement worker lama menimpa claim baru. SSO tetap melakukan deduplikasi event. Tidak ada lock/transaksi database yang ditahan selama HTTP.
+
+`$outbox->inspect($reportId)` membaca status/report. Setelah penyebab blocked diperbaiki, `$outbox->resume($reportId)` mengaktifkan ulang report yang sama. Ini tidak mengubah identitas, payload atau bukti. Timeout/5xx/ack rusak tetap pending, bukan release atau provider ulang; kode error aman disimpan tanpa raw exception/request/token.
+
+Untuk deletion storage, buat report `operation: 'deleted'`, `reference: $storedFileReference`, reservation/completion/actualAmount null, dan bukti penghapusan fisik. Jika commit file masih antre, gunakan `$outbox->record($deletionReport, $persistDeletionEvidence, dependsOn: $fileCommitReportId)` agar deletion menunggu parent delivered. Dependency harus menunjuk app/organisasi/service/metric yang sama; deletion juga harus menunjuk completion file parent yang sama. Report uncertain dapat menjadi parent report finalisasi dengan bukti baru dan referensi event baru.
+
+File legacy yang sudah diinventarisasi SSO dapat dilaporkan deletion dengan referensi yang sama. Respons resource_not_found ditahan untuk rekonsiliasi inventaris; package tidak membuat upload/reservasi baru untuk menebak penggunaan lama. Impor baseline File adalah bagian rollout konsumen, bukan prasyarat pemakaian baru.
+
+Pemulihan setelah provider berhasil bergantung pada hasil/bukti yang sudah tersimpan. Crash sebelum hasil provider disimpan memerlukan pemulihan memakai identifier provider atau penanganan uncertain oleh host; outbox tidak menjalankan provider ulang. Adapter auth/bukti production, integrasi Accounting/Projects/File dan publish package tetap tahap konsumen berikutnya.
