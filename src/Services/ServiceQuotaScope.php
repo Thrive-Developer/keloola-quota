@@ -4,6 +4,9 @@ namespace Keloola\Quota\Services;
 
 use JsonSerializable;
 use Keloola\Quota\Exceptions\ServiceQuotaContextException;
+use Keloola\Quota\Responses\ServiceQuotaGrant;
+use Keloola\Quota\Responses\ServiceQuotaReservation;
+use Keloola\Quota\Responses\ServiceQuotaSummary;
 use Keloola\Quota\Support\ServiceQuotaContext;
 use LogicException;
 
@@ -16,7 +19,7 @@ final class ServiceQuotaScope implements JsonSerializable
 
     private mixed $token = null;
 
-    public function __construct(private string $serviceCode)
+    public function __construct(private string $serviceCode, private ?ServiceQuotaClient $client = null)
     {
         if (! preg_match('/^[a-z][a-z0-9_-]{1,63}$/D', $serviceCode)) {
             throw new ServiceQuotaContextException('service_code');
@@ -52,15 +55,37 @@ final class ServiceQuotaScope implements JsonSerializable
         return new ServiceQuotaContext($this->serviceCode, $this->organizationId, $this->appId, $this->token);
     }
 
+    public function check(mixed $metricCode): ServiceQuotaSummary
+    {
+        $context = $this->context();
+
+        return $this->client()->check($context, $metricCode);
+    }
+
+
+    public function grant(mixed $reference): ServiceQuotaGrant
+    {
+        $context = $this->context();
+
+        return $this->client()->grant($context, $reference);
+    }
+
+    public function reservation(mixed $reference): ServiceQuotaReservation
+    {
+        $context = $this->context();
+
+        return $this->client()->reservation($context, $reference);
+    }
 
 
 
 
 
 
-
-
-
+    private function client(): ServiceQuotaClient
+    {
+        return $this->client ?? app(ServiceQuotaClient::class);
+    }
 
     public function jsonSerialize(): array
     {

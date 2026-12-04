@@ -312,3 +312,46 @@ $context = $request->attributes->get(SetServiceQuotaContext::CONTEXT_ATTRIBUTE);
 ```
 
 Middleware hanya memakai Bearer dari header dan attributes backend; body/query/cookie tidak menjadi fallback. Konteks lama dihapus sebelum memetakan request baru. Ini tidak mengganti autentikasi host atau reservasi SSO. Middleware kuota lokal existing tetap kompatibel dan tidak diubah.
+
+### Membaca kuota bersama dari SSO (SQ-PKG-02)
+
+```php
+use Keloola\Quota\Exceptions\ServiceQuotaException;
+use Keloola\Quota\Facades\Quota;
+
+$service = Quota::service('ai-chat')
+    ->app($authorizedOriginAppId)
+    ->for($ssoOrganizationId)
+    ->withToken($request->bearerToken());
+
+try {
+    $summary = $service->check('ai_chat'); // kode metric dari konfigurasi SSO
+    $available = $summary->available();
+    $isUnlimited = $summary->isUnlimited();
+    $isReady = $summary->isReady();
+
+    $grant = $service->grant($grantReference);
+    $reservation = $service->reservation($reservationReference);
+} catch (ServiceQuotaException $e) {
+    // Tangani sebagai unavailable/error; jangan izinkan operasi dengan saldo tebakan.
+    $code = $e->errorCode();
+    $status = $e->httpStatus(); // null untuk kegagalan koneksi/kontrak respons
+    $retryable = $e->isRetryable(); // klasifikasi, bukan retry otomatis
+}
+```
+
+`check()` mengembalikan `ServiceQuotaSummary`, `grant()` mengembalikan `ServiceQuotaGrant`, dan `reservation()` mengembalikan `ServiceQuotaReservation`. Ketiganya mendukung `jsonSerialize()` untuk seluruh data respons, termasuk sumber subscription/purchase, masa berlaku, penggunaan per aplikasi dan satuan metric. Referensi grant/reservasi diperlakukan sebagai identifier, bukan URL.
+
+Client mengirim GET ke `/api/services/{service_code}/quota/v1/check/{metric_code}`, `/grants/{reference}`, atau `/reservations/{reference}` dengan query `organization_id` + `app_id` dan Bearer dari scope saat ini. Tidak ada pemanggilan profil, cache saldo/token, retry otomatis, redirect, atau perubahan saldo lokal. SSO tetap memeriksa izin terkini. `check()` hanya membaca kondisi saat itu; gunakan reservasi sebelum operasi bisnis.
+
+`available()` bernilai `0` untuk kapasitas habis. Nilai `null` hanya berarti unlimited jika `isUnlimited()` bernilai `true`; penggunaan yang belum diketahui tetap `null` dengan status unavailable. `isReady()` berarti data penggunaan tersedia, termasuk saat depleted/over capacity, bukan jaminan cukup untuk sebuah operasi. Client tidak menghitung ulang `available` dari `limit - used - reserved`, tidak mengonversi satuan, dan tidak mereset storage setiap bulan.
+
+Gunakan HTTPS untuk host SSO; HTTP hanya didukung untuk localhost/loopback pada pengujian lokal. Host dikonfigurasi backend, bukan berasal dari input request:
+
+```env
+KELOOLA_AUTH_SSO_HOST=https://sso.example.com
+KELOOLA_QUOTA_SSO_TIMEOUT=15
+KELOOLA_QUOTA_SSO_CONNECT_TIMEOUT=5
+```
+
+Config yang sudah pernah dipublish dapat menambahkan `sso.timeout` dan `sso.connect_timeout`; jika belum ada, client memakai default 15/5 detik. Timeout total harus lebih dari 0 sampai 120 detik; connect timeout lebih dari 0 sampai 30 detik dan tidak melebihi total. Error 401/403/404 diteruskan sebagai klasifikasi HTTP; 429/5xx dan gangguan koneksi ditandai retryable. Respons tidak lengkap/tidak sesuai konteks ditolak sebagai `invalid_response`, tanpa menyimpan body/request sensitif pada exception.

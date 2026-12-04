@@ -19,6 +19,13 @@ class QuotaServiceProvider extends ServiceProvider
         $this->app->singleton('keloola.quota', fn () => new QuotaManager());
         $this->app->alias('keloola.quota', QuotaManager::class);
 
+        $this->app->singleton(\Keloola\Quota\Services\ServiceQuotaClient::class, fn ($app) => new \Keloola\Quota\Services\ServiceQuotaClient(
+            $app->make(\Illuminate\Http\Client\Factory::class),
+            config('keloola-quota.sso.base_url', 'http://localhost:8000'),
+            (float) config('keloola-quota.sso.timeout', 15),
+            (float) config('keloola-quota.sso.connect_timeout', 5),
+        ));
+
         $this->app->singleton(QuotaProvisioner::class, fn () => new QuotaProvisioner());
         $this->app->singleton(\Keloola\Quota\Services\QuotaCheckService::class, fn () => new \Keloola\Quota\Services\QuotaCheckService());
         $this->app->singleton(\Keloola\Quota\Services\StorageQuotaService::class, fn () => new \Keloola\Quota\Services\StorageQuotaService());

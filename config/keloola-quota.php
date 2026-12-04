@@ -142,6 +142,8 @@ return [
     */
     'sso' => [
         'base_url'           => env('KELOOLA_AUTH_SSO_HOST', 'http://localhost:8000'),
+        'timeout'            => (float) env('KELOOLA_QUOTA_SSO_TIMEOUT', 15),
+        'connect_timeout'    => (float) env('KELOOLA_QUOTA_SSO_CONNECT_TIMEOUT', 5),
     ],
 
     /*
