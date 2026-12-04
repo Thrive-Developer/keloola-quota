@@ -21,8 +21,10 @@
     "require": {
         "php": "^8.0|^8.2|^8.4",
         "guzzlehttp/guzzle": "^7.8.2",
+        "illuminate/cache": "^10.0|^11.0|^12|^13",
         "illuminate/console": "^10.0|^11.0|^12|^13",
         "illuminate/database": "^10.0|^11.0|^12|^13",
+        "illuminate/encryption": "^10.0|^11.0|^12|^13",
         "illuminate/http": "^10.0|^11.0|^12|^13",
         "illuminate/support": "^10.0|^11.0|^12|^13"
     },

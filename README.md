@@ -432,9 +432,9 @@ $this->app->bind(\Keloola\Quota\Contracts\ServiceQuotaEvidenceVerifier::class, A
 $this->app->bind(\Keloola\Quota\Contracts\ServiceQuotaTokenResolver::class, AppQuotaTokenResolver::class);
 ```
 
-`ServiceQuotaEvidenceVerifier::verify($report, $connection)` memeriksa bukti bisnis lokal: app/organisasi/actor, metric, balasan final atau ukuran/file aktual, serta kepastian kegagalan/penghapusan sesuai operasi. Pemeriksaan dilakukan di transaksi pembuatan report dan sebelum setiap pengiriman. Verifier bawaan mengembalikan false sampai adapter host tersedia.
+`ServiceQuotaEvidenceVerifier::verify($report, $connection)` memeriksa bukti bisnis lokal: app/organisasi/actor, metric, balasan final atau ukuran/file aktual, serta kepastian kegagalan/penghapusan sesuai operasi. Pemeriksaan dilakukan di transaksi pembuatan report dan sebelum setiap pengiriman. Pada low-level outbox, verifier bawaan mengembalikan false sampai adapter host tersedia; mode operations menyediakan verifier bukti milik package.
 
-`ServiceQuotaTokenResolver::resolve($report)` mengambil Bearer yang masih berlaku melalui integrasi auth host berdasarkan actor dan konteks report. Resolver tidak menerima token dari job/outbox. Resolver bawaan mengembalikan null; token tidak tersedia, invalid atau ditolak SSO menahan laporan untuk perbaikan akses, tanpa credential backend baru atau fallback ke saldo lokal.
+`ServiceQuotaTokenResolver::resolve($report)` mengambil Bearer yang masih berlaku melalui integrasi auth host berdasarkan actor dan konteks report. Resolver tidak menerima token dari job/outbox. Pada low-level outbox, resolver bawaan mengembalikan null; mode operations menyediakan cache token terenkripsi. Token tidak tersedia, invalid atau ditolak SSO menahan laporan untuk perbaikan akses, tanpa credential backend baru atau fallback ke saldo lokal.
 
 ```php
 use Illuminate\Database\ConnectionInterface;
@@ -522,3 +522,70 @@ KELOOLA_QUOTA_TEST_AUTOLOAD=/absolute/path/vendor/autoload.php /absolute/path/ve
 ```
 
 Bootstrap pengujian memetakan namespace package ke source checkout ini. Tes kompatibilitas lokal menggunakan SQLite in-memory dan tidak memuat database atau konfigurasi aplikasi konsumen.
+
+
+## Low-level durable service operations (explicit technical identity)
+
+Opt in with `keloola-quota.operations.enabled=true` (or `KELOOLA_QUOTA_OPERATIONS_ENABLED=true`). This API owns operation replay/evidence, scoped encrypted credential caching, outbox reporting and scheduled recovery. Applications only map an already authorized context, run their service and persist the result. Existing low-level client/outbox APIs remain available; operation mode is off by default.
+
+```php
+use Keloola\Quota\Services\ServiceQuotaOperations;
+use Keloola\Quota\Support\ServiceQuotaContext;
+
+$operations = app(ServiceQuotaOperations::class);
+// Derive these from authenticated host membership/config, never trust frontend scope or usage.
+$context = new ServiceQuotaContext($serviceCode, $authorizedOrganizationId, $configuredAppId, $loginToken);
+$operation = $operations->begin($context, 'user:'.$authorizedUserId, $stableRequestUuid,
+    $metricCode, 1, $immutableInput);
+if ($operation->state === 'completed') {
+    return $operation->result;
+}
+try {
+    $result = $provider->reply($immutableInput); // Outside a database transaction; no automatic replay.
+    $operations->complete($operation, $result, function ($connection) use ($result) {
+        // Optional: persist host business evidence on THIS connection, atomically with quota evidence.
+        $connection->table('messages')->insert(['body' => $result['answer']]);
+    });
+} catch (Throwable $error) {
+    $operations->failed($operation); // Conservative uncertain default. Never calls the provider.
+    throw $error;
+}
+```
+
+Use `complete(..., billable: false)` for a saved local/fallback result: it is replayable and releases the hold. `failed($operation, definitive: true)` is only for a host-verified refusal with no result or side effects; partial output, ambiguous timeout or service effects stay uncertain. Streaming applications call begin before opening SSE and complete after saving final output. Never invoke providers from the persistence callback or retry them from a reporting job.
+
+`begin` requires UUID request identity, stable metric/amount/input, and authorized actor. Identity is scoped by service/organization/app/actor; changing input, metric or amount conflicts. Running/uncertain retries are blocked, completed retries return the saved result. Lists remain order-sensitive; object key order does not affect fingerprints. No credentials or original input are stored in operation/report rows; replay results may contain private data and are hidden from model serialization.
+
+The package automatically loads **two opt-in migrations** for `service_quota_operations` and `service_quota_outbox` from its migration directories. Run migrations on the consumer database; no app model or copied migration is required. Call begin outside any host database transaction, so its execution claim is durable before service work starts. The operation model, outbox and persistence callback must use the same database connection (`outbox.connection`, default application connection). Keep migration basenames if publishing; do not publish timestamp-renamed copies. Package low-level/local quota migrations retain their existing behavior.
+
+When enabled, the package schedules `keloola-quota:deliver-reports --limit=100` every minute with overlap protection. This command first marks expired running executions uncertain and then retries due reports. Run the host Laravel scheduler. Set `operations.schedule=false` if the host deliberately supplies its own schedule. No provider retry is performed. Uncertain/blocked reports still require operational inspection.
+
+Cache credentials are encrypted and scoped to actor/organization/app, retained up to `operations.token_cache_seconds` (capped at900 seconds and JWT expiry). Use persistent cache shared by web and scheduler with the same encryption key. Expired/rejected credentials block reporting; the next authorized begin refreshes its scoped credential and resumes matching authentication-blocked reports. There is no refresh-token mechanism or global backend secret. The host remains responsible for authentication and live SSO authorization.
+
+Default evidence/token adapters handle package operations in operation mode. Hosts with custom low-level adapters can delegate package operation reports to `OperationQuotaEvidenceVerifier` / `ServiceQuotaTokens` while verifying their own evidence separately; existing explicit container bindings are retained. Do not override these with permissive evidence checks.
+
+
+## Configured service usage (recommended for application integrations)
+
+`ServiceQuotaUsage` is the generic application integration for all configured services. Consumers do not need a custom quota service/model/migration. Configure profiles in `keloola-quota.services` with `enabled`, `service_code`, `metric_code`, `amount`. Enable `operations.enabled` for the package-owned tables/outbox/recovery. Unknown profiles fail closed; a configured disabled profile bypasses quota without resolving context or using the database.
+
+```php
+'services' => [
+    'ai_chat' => ['enabled' => true, 'service_code' => 'ai-chat', 'metric_code' => 'ai_chat', 'amount' => 1],
+    'documents' => ['enabled' => true, 'service_code' => 'document-analysis', 'metric_code' => 'pages', 'amount' => 3],
+],
+```
+
+Bind `ServiceQuotaUsage` once in the host provider, supplying a closure `(Request $request, string $serviceCode, array $scope): array` that returns `['context' => new ServiceQuotaContext(...), 'actor_reference' => 'user:...']`. Authorize membership and map the organization/app/token from trusted server context; the default resolver denies access. The package has no dependency on host User/Company tables. Configuration is cacheable; runtime authorization closures belong in service providers.
+
+```php
+$usage = app(ServiceQuotaUsage::class);
+$operation = $usage->begin($request, 'ai_chat', $authorizedScope, $immutableServiceInput);
+// Disabled profile: operation is null. Otherwise, execute the service outside DB transactions.
+$result = $provider->reply($immutableServiceInput);
+$usage->complete($operation, $result, $optionalPersistenceCallback);
+```
+
+The package generates a UUID and writes `service_quota_operations` **before** making the first reservation request. Callers do not provide an operation/request UUID. Re-entry on the same server Request object and authorized scope reuses its generated ID; new HTTP Request objects always create new operations, even with identical input/client_message_id/request_id/Idempotency-Key. No heuristic time-window or payload deduplication is used. This is an intentional per-HTTP-call policy: public HTTP retries can incur new service work and quota. Internal reservation/report attempts retain references from durable operation/outbox rows. Do not automatically retry provider work after ambiguous/partial outcomes.
+
+`begin` accepts an optional fifth integer amount override in metric base units (computed by trusted backend logic). `complete(..., billable: false)` saves a replayable local result and releases its hold. `failed($operation, $error, $progress)` classifies explicit400/401/403/404/422/429 refusals before any service progress as definitive; all other failures remain uncertain. Hosts with non-HTTP failure semantics can call `ServiceQuotaOperations::failed` with their verified definitive flag directly. Hosts must verify that result data represents a completed business action before completing/charging it. Token, transactions, outbox, scheduler and evidence rules from the low-level sections still apply.

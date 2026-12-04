@@ -153,6 +153,16 @@ return [
         'table' => 'service_quota_outbox',
     ],
 
+    // Opt-in durable execution/replay API. Also enables the outbox and package-owned scheduler.
+    'operations' => [
+        'enabled' => (bool) env('KELOOLA_QUOTA_OPERATIONS_ENABLED', false),
+        'token_cache_seconds' => 900,
+        'execution_lease_seconds' => 900,
+        'schedule' => true,
+    ],
+
+    // Consumer-defined profiles: enabled, service_code, metric_code and amount (integer base units).
+    'services' => [],
 
     // Host middleware must authenticate/authorize and map app/org attributes before the package context middleware.
     'service_routes' => [
@@ -160,7 +170,6 @@ return [
         'prefix' => 'api/quota',
         'middleware' => [],
     ],
-
 
     /*
     |--------------------------------------------------------------------------

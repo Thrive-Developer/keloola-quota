@@ -19,6 +19,10 @@ class QuotaServiceProvider extends ServiceProvider
         $this->app->singleton('keloola.quota', fn () => new QuotaManager());
         $this->app->alias('keloola.quota', QuotaManager::class);
 
+        $this->app->bindIf(\Keloola\Quota\Services\ServiceQuotaUsage::class, fn () => new \Keloola\Quota\Services\ServiceQuotaUsage(function () {
+            throw new \Keloola\Quota\Exceptions\ServiceQuotaOperationException('invalid_context', 422);
+        }));
+
         $this->app->singleton(\Keloola\Quota\Services\ServiceQuotaClient::class, fn ($app) => new \Keloola\Quota\Services\ServiceQuotaClient(
             $app->make(\Illuminate\Http\Client\Factory::class),
             config('keloola-quota.sso.base_url', 'http://localhost:8000'),
@@ -26,8 +30,20 @@ class QuotaServiceProvider extends ServiceProvider
             (float) config('keloola-quota.sso.connect_timeout', 5),
         ));
 
-        $this->app->bindIf(\Keloola\Quota\Contracts\ServiceQuotaEvidenceVerifier::class, \Keloola\Quota\Support\UnconfiguredQuotaEvidenceVerifier::class);
-        $this->app->bindIf(\Keloola\Quota\Contracts\ServiceQuotaTokenResolver::class, \Keloola\Quota\Support\UnconfiguredQuotaTokenResolver::class);
+        // The high-level operation API owns its durable evidence and short-lived credentials.
+        if (config('keloola-quota.operations.enabled', false)) {
+            config(['keloola-quota.outbox.enabled' => true]);
+        }
+        $this->app->bindIf(\Keloola\Quota\Contracts\ServiceQuotaEvidenceVerifier::class, function ($app) {
+            return config('keloola-quota.operations.enabled', false)
+                ? new \Keloola\Quota\Support\OperationQuotaEvidenceVerifier
+                : new \Keloola\Quota\Support\UnconfiguredQuotaEvidenceVerifier;
+        });
+        $this->app->bindIf(\Keloola\Quota\Contracts\ServiceQuotaTokenResolver::class, function ($app) {
+            return config('keloola-quota.operations.enabled', false)
+                ? $app->make(\Keloola\Quota\Services\ServiceQuotaTokens::class)
+                : new \Keloola\Quota\Support\UnconfiguredQuotaTokenResolver;
+        });
         $this->app->bind(\Keloola\Quota\Services\ServiceQuotaOutbox::class, function ($app) {
             if (! config('keloola-quota.outbox.enabled', false)) {
                 throw new \Keloola\Quota\Exceptions\ServiceQuotaOutboxException('outbox_disabled');
@@ -67,6 +83,10 @@ class QuotaServiceProvider extends ServiceProvider
             __DIR__ . '/../database/service-quota-migrations' => database_path('migrations'),
         ], 'keloola-quota-outbox-migrations');
 
+        $this->publishes([
+            __DIR__ . '/../database/service-quota-operation-migrations' => database_path('migrations'),
+        ], 'keloola-quota-operation-migrations');
+
         // Publish seeders
         $this->publishes([
             __DIR__ . '/../database/seeders' => database_path('seeders'),
@@ -76,6 +96,15 @@ class QuotaServiceProvider extends ServiceProvider
         $this->loadMigrationsFrom(__DIR__ . '/../database/migrations');
         if (config('keloola-quota.outbox.enabled', false)) {
             $this->loadMigrationsFrom(__DIR__ . '/../database/service-quota-migrations');
+        }
+
+        if (config('keloola-quota.operations.enabled', false)) {
+            $this->loadMigrationsFrom(__DIR__ . '/../database/service-quota-operation-migrations');
+            if (config('keloola-quota.operations.schedule', true)) {
+                $this->callAfterResolving(\Illuminate\Console\Scheduling\Schedule::class, function ($schedule) {
+                    $schedule->command('keloola-quota:deliver-reports --limit=100')->everyMinute()->withoutOverlapping();
+                });
+            }
         }
 
         // Register the SSO signature middleware alias.

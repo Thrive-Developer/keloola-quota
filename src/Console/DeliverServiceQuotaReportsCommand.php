@@ -25,6 +25,9 @@ class DeliverServiceQuotaReportsCommand extends Command
 
             return self::INVALID;
         }
+        if (config('keloola-quota.operations.enabled', false)) {
+            $this->laravel->make(\Keloola\Quota\Services\ServiceQuotaOperations::class)->recover();
+        }
         $outbox = $this->laravel->make(ServiceQuotaOutbox::class);
         $worker = $this->laravel->make(ServiceQuotaOutboxWorker::class);
         $counts = ['delivered' => 0, 'pending' => 0, 'blocked' => 0, 'skipped' => 0];
