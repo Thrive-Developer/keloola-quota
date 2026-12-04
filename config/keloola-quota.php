@@ -154,6 +154,14 @@ return [
     ],
 
 
+    // Host middleware must authenticate/authorize and map app/org attributes before the package context middleware.
+    'service_routes' => [
+        'enabled' => (bool) env('KELOOLA_QUOTA_SERVICE_ROUTES_ENABLED', false),
+        'prefix' => 'api/quota',
+        'middleware' => [],
+    ],
+
+
     /*
     |--------------------------------------------------------------------------
     | Storage Quota

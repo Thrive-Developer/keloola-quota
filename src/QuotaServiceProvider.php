@@ -90,6 +90,10 @@ class QuotaServiceProvider extends ServiceProvider
             $this->loadRoutesFrom(__DIR__ . '/../routes/provisioning.php');
         }
 
+        if (config('keloola-quota.service_routes.enabled', false)) {
+            $this->loadRoutesFrom(__DIR__ . '/../routes/services.php');
+        }
+
         if ($this->app->runningInConsole()) {
             $this->commands([
                 ResetCounterQuotasCommand::class,

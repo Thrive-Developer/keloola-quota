@@ -476,3 +476,49 @@ Untuk deletion storage, buat report `operation: 'deleted'`, `reference: $storedF
 File legacy yang sudah diinventarisasi SSO dapat dilaporkan deletion dengan referensi yang sama. Respons resource_not_found ditahan untuk rekonsiliasi inventaris; package tidak membuat upload/reservasi baru untuk menebak penggunaan lama. Impor baseline File adalah bagian rollout konsumen, bukan prasyarat pemakaian baru.
 
 Pemulihan setelah provider berhasil bergantung pada hasil/bukti yang sudah tersimpan. Crash sebelum hasil provider disimpan memerlukan pemulihan memakai identifier provider atau penanganan uncertain oleh host; outbox tidak menjalankan provider ulang. Adapter auth/bukti production, integrasi Accounting/Projects/File dan publish package tetap tahap konsumen berikutnya.
+
+### Endpoint check dan laporan service (SQ-PKG-05)
+
+Endpoint aplikasi existing `GET /api/quota/check/{metricCode}` dan `Quota::report()` tetap membaca kuota lokal sesuai konteks/kontrak existing. Pembacaan service memiliki route terpisah yang default-nya nonaktif:
+
+```php
+// config/keloola-quota.php
+'service_routes' => [
+    'enabled' => true, // atau KELOOLA_QUOTA_SERVICE_ROUTES_ENABLED=true
+    'prefix' => 'api/quota',
+    'middleware' => ['auth:api', App\Http\Middleware\MapAuthorizedQuotaContext::class],
+],
+```
+
+Gunakan guard/middleware autentikasi aplikasi Anda. Mapper host memeriksa akses dan mengisi attributes `SetServiceQuotaContext::APP_ATTRIBUTE` serta `ORGANIZATION_ATTRIBUTE` seperti contoh SQ-PKG-01. Package menambahkan `keloola.quota.service.context` sesudah middleware host, membaca service dari route dan Bearer dari header. Jangan memakai middleware kuota lokal yang memilih app/organisasi default untuk route service.
+
+```http
+GET /api/quota/services/ai-chat/check/ai_chat
+Authorization: Bearer <current-token>
+Accept: application/json
+```
+
+App/organisasi berasal dari attributes backend yang telah diotorisasi. Endpoint ini tidak menerima query/body, termasuk app_id atau organization_id dari caller; gunakan pemetaan tenant host yang sudah diautentikasi. Parameter query/body ditolak, dan cookie token tidak menjadi fallback Bearer. SSO menerima identitas app/organisasi tersebut secara eksplisit melalui client dan tetap memeriksa izin terkini.
+
+Respons `{status: "ok", data: ...}` berisi ringkasan SSO lengkap: metric/unit, `limit`, `used`, `reserved`, `available`, `is_unlimited`, `usage_status`, `availability`, `resets_at`, `as_of`, grants subscription/purchase beserta expiry dan `usage_by_app`. Storage mempertahankan satuan dasar tanpa konversi atau reset bulanan. Package tidak menghitung ulang saldo dari angka ringkasan. Tidak ada akses saldo/database lokal pada handler service.
+
+`200` bisa berisi usage unavailable dengan nilai null; hanya `is_unlimited=true` berarti unlimited. Error konteks memakai 401/422, query/body 400, penolakan SSO mempertahankan klasifikasi 401/403/404/409/422/429, kegagalan upstream/protokol 502 dan koneksi/unavailable/configuration 503. Respons controller/context service memuat `Cache-Control: no-store`; error tidak memuat data saldo atau raw response/credential upstream. Respons autentikasi/global handler host mengikuti kontrak host. Precheck bukan hold: lakukan reserve atomik sebelum provider/upload.
+
+Untuk PHP, `Quota::service(...)->app(...)->for(...)->withToken(...)->report($metricCode)` mengembalikan `ServiceQuotaSummary` yang sama seperti `check()`, melalui satu request SSO. Metric tetap eksplisit; tidak menebak metric pertama atau menjumlahkan metric berbeda. Tidak ada endpoint tulis/reservasi proxy baru.
+
+Route service dapat diaktifkan terpisah dari `provisioning.register_routes` dan outbox. Config yang sudah dipublish perlu menambahkan bagian `service_routes`; menonaktifkan route ini tidak mengubah endpoint lokal. Kontrak dan collection verifikasi berada di root workspace `api/service-quota-package.openapi.yaml` dan `postman/collections/service-quota-package-check`, sesuai penempatan artefak workspace.
+
+### Pengujian package
+
+```sh
+composer install
+composer test
+```
+
+Jika dependencies Laravel/PHPUnit yang kompatibel sudah tersedia pada checkout lokal lain, tes juga dapat memakai autoloader tersebut tanpa mengubah dependencies checkout itu:
+
+```sh
+KELOOLA_QUOTA_TEST_AUTOLOAD=/absolute/path/vendor/autoload.php /absolute/path/vendor/bin/phpunit -c phpunit.xml
+```
+
+Bootstrap pengujian memetakan namespace package ke source checkout ini. Tes kompatibilitas lokal menggunakan SQLite in-memory dan tidak memuat database atau konfigurasi aplikasi konsumen.

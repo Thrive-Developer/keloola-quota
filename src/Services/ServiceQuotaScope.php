@@ -63,6 +63,11 @@ final class ServiceQuotaScope implements JsonSerializable
         return $this->client()->check($context, $metricCode);
     }
 
+    /** Full authoritative breakdown for one explicitly selected metric; uses the same single read as check(). */
+    public function report(mixed $metricCode): ServiceQuotaSummary
+    {
+        return $this->check($metricCode);
+    }
 
     public function grant(mixed $reference): ServiceQuotaGrant
     {
