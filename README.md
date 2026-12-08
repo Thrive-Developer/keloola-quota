@@ -589,3 +589,82 @@ $usage->complete($operation, $result, $optionalPersistenceCallback);
 The package generates a UUID and writes `service_quota_operations` **before** making the first reservation request. Callers do not provide an operation/request UUID. Re-entry on the same server Request object and authorized scope reuses its generated ID; new HTTP Request objects always create new operations, even with identical input/client_message_id/request_id/Idempotency-Key. No heuristic time-window or payload deduplication is used. This is an intentional per-HTTP-call policy: public HTTP retries can incur new service work and quota. Internal reservation/report attempts retain references from durable operation/outbox rows. Do not automatically retry provider work after ambiguous/partial outcomes.
 
 `begin` accepts an optional fifth integer amount override in metric base units (computed by trusted backend logic). `complete(..., billable: false)` saves a replayable local result and releases its hold. `failed($operation, $error, $progress)` classifies explicit400/401/403/404/422/429 refusals before any service progress as definitive; all other failures remain uncertain. Hosts with non-HTTP failure semantics can call `ServiceQuotaOperations::failed` with their verified definitive flag directly. Hosts must verify that result data represents a completed business action before completing/charging it. Token, transactions, outbox, scheduler and evidence rules from the low-level sections still apply.
+
+### Metadata upload Laravel / MinIO
+
+`ServiceQuotaUsage::uploadMetadata($operation)` prepares the S3 `Metadata` option
+from the operation returned by a successful `begin()`. The backend does not need
+to construct a reservation reference or copy identity fields from the frontend.
+For storage, configure a snapshot metric whose base unit is byte and pass the
+trusted upload byte count as the fifth `begin()` argument. This helper does not
+select a metric or convert MB/GB to bytes.
+
+```php
+use Illuminate\Support\Facades\Storage;
+use Keloola\Quota\Services\ServiceQuotaUsage;
+
+$usage = app(ServiceQuotaUsage::class);
+// $operation is the persisted running operation returned by $usage->begin(...).
+// Handle a completed replay by returning its saved result instead of uploading again.
+$metadata = $usage->uploadMetadata($operation);
+
+// Upload through the Laravel backend:
+$path = Storage::disk('s3')->putFileAs(
+    'invoices',
+    $file,
+    $file->hashName(),
+    ['Metadata' => $metadata],
+);
+
+// Alternatively, prepare a direct browser upload (do not execute both paths):
+$upload = Storage::disk('s3')->temporaryUploadUrl(
+    $objectKey,
+    now()->addMinutes(5),
+    ['ContentType' => $mimeType, 'Metadata' => $metadata],
+);
+// Return the URL and the required upload headers to the frontend.
+```
+
+The result is a string-only allowlist:
+
+```php
+[
+    'keloola-service-code' => $operation->service_code,
+    'keloola-organization-id' => $operation->organization_id,
+    'keloola-app-id' => (string) $operation->app_id,
+    'keloola-metric-code' => $operation->metric_code,
+    'keloola-quota-reference' => 'quota-operation:'.$operation->id,
+]
+```
+
+Values are read again from the persisted operation on the package connection;
+unsaved changes to identity fields on the passed model are not used. The helper
+requires an existing `running` operation with a started, unexpired execution
+claim matching the passed operation. Missing/unsaved operations or invalid
+identity fail with `invalid_context` (422); inactive, expired or replaced claims
+fail with `request_pending` (409). For a disabled configured service, `begin()`
+returns null and `uploadMetadata(null)` returns an empty array without accessing
+the database or SSO.
+
+For low-level operations the same helper is available directly:
+
+```php
+use Keloola\Quota\Support\ServiceQuotaUploadMetadata;
+
+$metadata = app(ServiceQuotaUploadMetadata::class)->fromOperation($operation);
+```
+
+No Bearer, cached credential, execution token, actor or business result is included.
+The helper performs no HTTP requests, uploads, commits, releases or database
+writes, and adds no migration or filesystem dependency. Keep presigned URL expiry
+within the remaining operation lease; generating metadata does not renew a lease
+or prove current SSO eligibility. Metadata is correlation data, not authorization.
+Keloola File must authenticate its processing and match organization/app/metric
+and reference against the SSO record.
+
+For multipart upload, supply this array as `Metadata` on `CreateMultipartUpload`,
+not on individual upload parts. Upload, size verification, finalization, deletion
+and MinIO webhook handling still belong to the host integration. A direct upload
+finishing in a later HTTP request must resume its persisted operation; calling
+`begin()` on the new request would create a new operation. File/Accounting/Projects
+integration and a metadata reader are not installed automatically by this helper.

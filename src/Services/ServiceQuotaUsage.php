@@ -8,6 +8,7 @@ use Illuminate\Support\Str;
 use Keloola\Quota\Exceptions\ServiceQuotaOperationException;
 use Keloola\Quota\Models\ServiceQuotaOperation;
 use Keloola\Quota\Support\ServiceQuotaContext;
+use Keloola\Quota\Support\ServiceQuotaUploadMetadata;
 use Throwable;
 
 /** Configured service integration. Only the host knows how to authorize/map its organization and actor. */
@@ -60,6 +61,12 @@ final class ServiceQuotaUsage
 
         return app(ServiceQuotaOperations::class)->begin($resolved['context'], $resolved['actor_reference'], $requestId,
             $metric, $amount, [$scope, $input]);
+    }
+
+    /** S3 Metadata options from a persisted running operation, with no credentials. */
+    public function uploadMetadata(?ServiceQuotaOperation $operation): array
+    {
+        return app(ServiceQuotaUploadMetadata::class)->fromOperation($operation);
     }
 
     public function complete(?ServiceQuotaOperation $operation, array $result, ?callable $persist = null, bool $billable = true): void
