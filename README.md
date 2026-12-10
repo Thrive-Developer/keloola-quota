@@ -684,3 +684,37 @@ This returns `{status: "ok", data: {quota: <unchanged SSO summary>, presentation
 SSO runtime checks supply public service metadata under `data.service`. Missing/invalid thresholds stay null and health unknown unless quota is explicitly unlimited or depleted; no default threshold is invented. Threshold comparisons use unrounded integer quantities. Danger can still have positive available quota; it is a visual warning. `can_use` requires ready quota and explicit unlimited or available > 0. For counter operations the hint never replaces atomic reservation. Storage can use it with a soft limit and a separate authoritative inventory reporter.
 
 Hosts authenticate and set `SetServiceQuotaContext::APP_ATTRIBUTE` and `ORGANIZATION_ATTRIBUTE` from authorized server-side tenant mapping. No package migrations, operations, outbox, model, or app-specific controller are required for this read-only endpoint. The endpoint uses Bearer headers and standard package JSON, not host-specific encrypted response helpers.
+
+### Optional storage attachment middleware
+
+Attach `Keloola\Quota\Http\Middleware\CheckStorageQuota` or the alias
+`keloola.quota.storage` to existing authenticated upload routes, after the host
+has mapped the authorized app/organization attributes above. It uses the current
+Bearer token, falling back to the existing `token` cookie. Request body/query
+IDs never supply its quota scope. It requires no local quota tables or outbox.
+
+```php
+Route::post('/invoices', [InvoiceController::class, 'store'])
+    ->middleware('keloola.quota.storage');
+```
+
+This is a best-effort attachment check. Positive/unlimited ready storage keeps
+uploads regardless of file size. Confirmed depleted byte snapshot quota removes
+uploaded files (including Laravel's cached conversions) while preserving inputs
+and running the business controller once. Successful JSON object responses get
+a localized attachment-skipped message. Unknown/malformed quota, missing context,
+timeout and HTTP errors preserve uploads and continue the transaction. Business
+exceptions still propagate. File's inventory bridge reports actual usage later;
+this middleware never reserves capacity, uploads files, or reports usage.
+
+Configure `storage.service_code` / `shared_metric_code` using
+`STORAGE_QUOTA_SERVICE_CODE` / `STORAGE_QUOTA_METRIC_CODE`. Independent
+`STORAGE_QUOTA_CHECK_TIMEOUT` (2 seconds) and `STORAGE_QUOTA_CONNECT_TIMEOUT`
+(1 second) leave AI and other API timeouts unchanged. Legacy export configuration
+`storage.api_url` / `metric_code` remains available.
+
+The package includes English/Indonesian warnings. Override
+`storage.warning_translation` or pass a trusted translation key through the
+middleware parameter, for example `keloola.quota.storage:message.storage_quota_exceeded`.
+The middleware is opt-in per route; it does not change authentication or install
+itself globally. Existing read/status endpoint contracts stay unchanged.

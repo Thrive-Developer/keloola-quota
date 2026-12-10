@@ -113,6 +113,7 @@ class QuotaServiceProvider extends ServiceProvider
         $router->aliasMiddleware('keloola.quota.context', \Keloola\Quota\Http\Middleware\SetQuotaContext::class);
         $router->aliasMiddleware('keloola.quota.service.context', \Keloola\Quota\Http\Middleware\SetServiceQuotaContext::class);
         $router->aliasMiddleware('keloola.quota.check', \Keloola\Quota\Http\Middleware\CheckQuota::class);
+        $router->aliasMiddleware('keloola.quota.storage', \Keloola\Quota\Http\Middleware\CheckStorageQuota::class);
 
         // Register provisioning routes (SSO push endpoints).
         if (config('keloola-quota.provisioning.register_routes', true)) {

@@ -176,11 +176,17 @@ return [
     | Storage Quota
     |--------------------------------------------------------------------------
     |
-    | Configuration for cross-app storage quota checking using QuotaCheckService.
+    | Legacy export checks retain api_url/metric_code. The optional attachment
+    | middleware reads shared storage from SSO with independent short timeouts.
     |
     */
     'storage' => [
         'api_url'     => env('KELOOLA_FILE_API_URL', 'https://file.keloola.in'),
         'metric_code' => env('KELOOLA_FILE_METRIC_CODE', 'storage_space'),
+        'service_code' => env('STORAGE_QUOTA_SERVICE_CODE', 'keloola-file'),
+        'shared_metric_code' => env('STORAGE_QUOTA_METRIC_CODE', env('KELOOLA_FILE_METRIC_CODE', 'storage_space')),
+        'check_timeout' => (float) env('STORAGE_QUOTA_CHECK_TIMEOUT', 2),
+        'connect_timeout' => (float) env('STORAGE_QUOTA_CONNECT_TIMEOUT', 1),
+        'warning_translation' => 'keloola-quota::messages.storage_quota_exceeded',
     ],
 ];
