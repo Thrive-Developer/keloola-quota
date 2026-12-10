@@ -9,6 +9,7 @@ use Keloola\Quota\Exceptions\ServiceQuotaContextException;
 use Keloola\Quota\Exceptions\ServiceQuotaException;
 use Keloola\Quota\Http\Middleware\SetServiceQuotaContext;
 use Keloola\Quota\Services\ServiceQuotaClient;
+use Keloola\Quota\Services\ServiceQuotaPresentation;
 use Keloola\Quota\Support\ServiceQuotaContext;
 
 class ServiceQuotaCheckController extends Controller
@@ -17,19 +18,36 @@ class ServiceQuotaCheckController extends Controller
 
     public function show(Request $request, string $serviceCode, string $metricCode): JsonResponse
     {
+        return $this->read($request, $serviceCode, $metricCode, false);
+    }
+
+    public function status(Request $request, string $serviceCode, string $metricCode): JsonResponse
+    {
+        return $this->read($request, $serviceCode, $metricCode, true);
+    }
+
+    private function read(Request $request, string $serviceCode, string $metricCode, bool $withPresentation): JsonResponse
+    {
         $context = $request->attributes->get(SetServiceQuotaContext::CONTEXT_ATTRIBUTE);
         if (! $context instanceof ServiceQuotaContext || $context->serviceCode() !== $serviceCode
             || $context->bearerToken() !== $request->bearerToken()) {
             return $this->error('invalid_quota_context', 422);
         }
-        if ($request->query->count() > 0 || $request->getContent() !== '') {
+        // Host auth middleware may merge trusted values into Laravel's GET query bag.
+        // Reject the original client query string instead, never use either bag for quota identity.
+        if ((string) $request->server->get('QUERY_STRING', '') !== '' || $request->getContent() !== '') {
             return $this->error('invalid_request', 400);
         }
         try {
             // Resolve lazily after middleware has mapped this request, including failures in SSO configuration.
             $summary = app(ServiceQuotaClient::class)->check($context, $metricCode);
 
-            return new JsonResponse(['status' => 'ok', 'data' => $summary->jsonSerialize()], 200, self::HEADERS);
+            $data = $withPresentation ? [
+                'quota' => $summary->jsonSerialize(),
+                'presentation' => app(ServiceQuotaPresentation::class)->fromSummary($summary),
+            ] : $summary->jsonSerialize();
+
+            return new JsonResponse(['status' => 'ok', 'data' => $data], 200, self::HEADERS);
         } catch (ServiceQuotaContextException) {
             return $this->error('invalid_quota_context', 422);
         } catch (ServiceQuotaException $exception) {

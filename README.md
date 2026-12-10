@@ -668,3 +668,19 @@ and MinIO webhook handling still belong to the host integration. A direct upload
 finishing in a later HTTP request must resume its persisted operation; calling
 `begin()` on the new request would create a new operation. File/Accounting/Projects
 integration and a metadata reader are not installed automatically by this helper.
+
+
+### Frontend warning/danger status (package-owned)
+
+With `service_routes.enabled` and authenticated host mapping configured, the package also exposes:
+
+```http
+GET /api/quota/services/{serviceCode}/status/{metricCode}
+Authorization: Bearer <SSO login token>
+```
+
+This returns `{status: "ok", data: {quota: <unchanged SSO summary>, presentation: {...}}}`. It shares the existing check route's context validation and no-store policy; caller query/body scope is rejected. `presentation` contains `health` (`healthy`, `warning`, `danger`, `unknown`), SSO-configured warning/danger percentages, `used_percent`, capped `progress_percent`, `can_use`, `should_show_dialog`, and `display.used/limit/available` labels. Byte labels use decimal 1000; other metric units remain intact. The raw quota and existing check response remain unchanged.
+
+SSO runtime checks supply public service metadata under `data.service`. Missing/invalid thresholds stay null and health unknown unless quota is explicitly unlimited or depleted; no default threshold is invented. Threshold comparisons use unrounded integer quantities. Danger can still have positive available quota; it is a visual warning. `can_use` requires ready quota and explicit unlimited or available > 0. For counter operations the hint never replaces atomic reservation. Storage can use it with a soft limit and a separate authoritative inventory reporter.
+
+Hosts authenticate and set `SetServiceQuotaContext::APP_ATTRIBUTE` and `ORGANIZATION_ATTRIBUTE` from authorized server-side tenant mapping. No package migrations, operations, outbox, model, or app-specific controller are required for this read-only endpoint. The endpoint uses Bearer headers and standard package JSON, not host-specific encrypted response helpers.

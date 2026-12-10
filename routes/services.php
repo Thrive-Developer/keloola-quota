@@ -10,4 +10,7 @@ Route::group([
     Route::get('/services/{serviceCode}/check/{metricCode}', [ServiceQuotaCheckController::class, 'show'])
         ->where(['serviceCode' => '[a-z][a-z0-9_-]{1,63}', 'metricCode' => '[a-z][a-z0-9_-]{1,63}'])
         ->name('quota.service.check');
+    Route::get('/services/{serviceCode}/status/{metricCode}', [ServiceQuotaCheckController::class, 'status'])
+        ->where(['serviceCode' => '[a-z][a-z0-9_-]{1,63}', 'metricCode' => '[a-z][a-z0-9_-]{1,63}'])
+        ->name('quota.service.status');
 });
